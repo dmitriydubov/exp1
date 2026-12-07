@@ -2,6 +2,7 @@ package com.example.billing.adapter.web;
 
 import com.example.billing.adapter.web.ApiViews.ErrorView;
 import com.example.billing.application.BillingException;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -23,6 +24,14 @@ public class ApiExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ErrorView> handleUnreadable(HttpMessageNotReadableException ex) {
         return ResponseEntity.badRequest().body(new ErrorView("VALIDATION", "body"));
+    }
+
+    /**
+     * A lock wait timeout or deadlock abort rolls the whole transaction back; the client may retry.
+     */
+    @ExceptionHandler(ConcurrencyFailureException.class)
+    public ResponseEntity<ErrorView> handleConcurrencyFailure(ConcurrencyFailureException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(new ErrorView("CONCURRENT_MODIFICATION", "transaction"));
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)

@@ -65,4 +65,39 @@ class MoneyTest {
         assertNotEquals(pos.hashCode(), zero.hashCode());
         assertNotEquals("0.00", zero);
     }
+
+    @Test
+    void proratesWithSingleHalfEvenRoundingOfTheExactQuotient() {
+        Money monthly = Money.parse("80.00");
+        assertEquals("38.71", monthly.prorate(15L, 31L).toString());
+        assertEquals("80.00", monthly.prorate(31L, 31L).toString());
+        assertEquals("0.00", monthly.prorate(0L, 31L).toString());
+        assertEquals("33.33", Money.parse("100.00").prorate(1L, 3L).toString());
+        assertEquals("0.02", Money.parse("0.05").prorate(1L, 2L).toString());
+        assertEquals("0.08", Money.parse("0.15").prorate(1L, 2L).toString());
+        assertEquals("-0.02", Money.parse("-0.05").prorate(1L, 2L).toString());
+        assertThrows(IllegalArgumentException.class, () -> monthly.prorate(1L, 0L));
+        assertThrows(IllegalArgumentException.class, () -> monthly.prorate(1L, -31L));
+    }
+
+    @Test
+    void negatesAndPicksTheSmallerAmount() {
+        Money small = Money.parse("12.34");
+        Money large = Money.parse("56.78");
+
+        assertEquals("-12.34", small.negate().toString());
+        assertEquals("12.34", small.negate().negate().toString());
+        assertEquals("0.00", Money.ZERO.negate().toString());
+
+        assertEquals(small, small.min(large));
+        assertEquals(small, large.min(small));
+        assertEquals(small, small.min(Money.parse("12.34")));
+        assertEquals(Money.ZERO, Money.ZERO.min(small));
+    }
+
+    @Test
+    void exposesLargestStorableAmount() {
+        assertEquals("999999999999.99", Money.MAX_STORABLE.toString());
+        assertTrue(Money.MAX_STORABLE.add(Money.parse("0.01")).compareTo(Money.MAX_STORABLE) > 0);
+    }
 }

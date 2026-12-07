@@ -70,6 +70,13 @@ public final class ScalarValidator {
         }
     }
 
+    /**
+     * Returns {@code null} for an absent value; any present value, blank included, must be an ISO-8601 instant.
+     */
+    public static Instant optionalInstant(String raw, String field) {
+        return raw == null ? null : requireInstant(raw, field);
+    }
+
     public static Instant requireInstant(String raw, String field) {
         String trimmed = InputValidator.requireBounded(raw, MAX_TEMPORAL_LENGTH, field);
         try {

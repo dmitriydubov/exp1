@@ -2,29 +2,33 @@ package com.example.billing.application;
 
 import com.example.billing.domain.Account;
 import com.example.billing.domain.AccountStatus;
+import com.example.billing.domain.BillingCycle;
 import com.example.billing.domain.Invoice;
 import com.example.billing.domain.InvoiceCalculator;
 import com.example.billing.domain.InvoiceDraft;
 import com.example.billing.domain.Plan;
+import com.example.billing.domain.PlanChange;
+import com.example.billing.domain.Proration;
 import com.example.billing.domain.Subscription;
 import com.example.billing.domain.SubscriptionPolicy;
 import com.example.billing.domain.SubscriptionStatus;
 import java.time.Clock;
 import java.time.LocalDate;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Manages subscription creation and pause, resume, and cancel transitions.
+ * Manages subscription creation, pause, resume, and cancel transitions, and is the single writer of
+ * subscription rows (period advancement and plan changes included).
  */
 public class SubscriptionService {
 
     private static final String ENTITY_SUBSCRIPTION = "SUBSCRIPTION";
-    private static final String ENTITY_INVOICE = "INVOICE";
 
     private final SubscriptionRepository subscriptions;
     private final AccountService accounts;
     private final PlanService plans;
-    private final InvoiceRepository invoices;
+    private final CreditService credits;
     private final AuditService audit;
     private final IdGenerator ids;
     private final Clock clock;
@@ -33,7 +37,7 @@ public class SubscriptionService {
             SubscriptionRepository subscriptions,
             AccountService accounts,
             PlanService plans,
-            InvoiceRepository invoices,
+            CreditService credits,
             AuditService audit,
             IdGenerator ids,
             Clock clock
@@ -41,7 +45,7 @@ public class SubscriptionService {
         this.subscriptions = subscriptions;
         this.accounts = accounts;
         this.plans = plans;
-        this.invoices = invoices;
+        this.credits = credits;
         this.audit = audit;
         this.ids = ids;
         this.clock = clock;
@@ -56,17 +60,26 @@ public class SubscriptionService {
         ensureNoActiveSubscription(account.id());
         Subscription subscription = buildNewSubscription(account.id(), plan, seats, startDate);
         subscriptions.insert(subscription);
-        Invoice initial = InvoiceCalculator.recurringInvoice(
-                new InvoiceDraft(ids.nextId(), subscription, subscription.createdAt()), plan);
-        invoices.insert(initial);
         audit.append(ENTITY_SUBSCRIPTION, subscription.id(), "SUBSCRIPTION_CREATED", "plan=" + plan.code() + ",seats=" + seats);
-        audit.append(ENTITY_INVOICE, initial.id(), "INVOICE_ISSUED", "kind=RECURRING,total=" + initial.total());
+        Invoice initial = credits.issueInvoice(InvoiceCalculator.recurringInvoice(
+                new InvoiceDraft(ids.nextId(), subscription, subscription.createdAt()), plan));
         return new SubscriptionCreationResult(subscription, initial);
     }
 
     public Subscription getById(String rawId) {
         String id = InputValidator.requireKey(rawId, "subscriptionId");
         return subscriptions.findById(id).orElseThrow(() -> BillingException.notFound(id));
+    }
+
+    /**
+     * Locks the owning organization (see {@link AccountService#lockById}) and re-reads the subscription under
+     * that lock, so the caller decides on its latest committed state.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Subscription lockForUpdate(String rawId) {
+        Subscription found = getById(rawId);
+        accounts.lockById(found.accountId());
+        return subscriptions.findById(found.id()).orElseThrow();
     }
 
     @Transactional
@@ -96,8 +109,29 @@ public class SubscriptionService {
         return saveTransition(current, SubscriptionStatus.CANCELED, "SUBSCRIPTION_CANCELED");
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Subscription advancePeriod(Subscription current, BillingCycle cycle) {
+        Subscription advanced = SubscriptionPolicy.advancePeriod(current, cycle);
+        saveVersioned(advanced, current.version());
+        audit.append(ENTITY_SUBSCRIPTION, advanced.id(), "PERIOD_CLOSED", "nextPeriodStart=" + advanced.periodStart());
+        return advanced;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Subscription applyPlanChange(Subscription current, PlanChange change) {
+        Proration proration = change.proration();
+        Subscription changed = SubscriptionPolicy.changePlan(current, proration.toPlanCode(), proration.toSeats());
+        saveVersioned(changed, current.version());
+        audit.append(ENTITY_SUBSCRIPTION, current.id(), "SUBSCRIPTION_PLAN_CHANGED",
+                "planChangeId=" + change.id()
+                        + ",plan=" + proration.fromPlanCode() + "->" + proration.toPlanCode()
+                        + ",seats=" + proration.fromSeats() + "->" + proration.toSeats()
+                        + ",effectiveDate=" + proration.effectiveDate());
+        return changed;
+    }
+
     private Account requireActiveAccount(String rawAccountId) {
-        Account account = accounts.getById(rawAccountId);
+        Account account = accounts.lockById(rawAccountId);
         if (account.status() != AccountStatus.ACTIVE) {
             throw BillingException.unprocessable("ACCOUNT_SUSPENDED", account.id());
         }
@@ -135,10 +169,14 @@ public class SubscriptionService {
 
     private Subscription saveTransition(Subscription current, SubscriptionStatus nextStatus, String eventType) {
         Subscription updated = SubscriptionPolicy.withStatus(current, nextStatus);
-        if (!subscriptions.update(updated, current.version())) {
-            throw BillingException.conflict("CONCURRENT_MODIFICATION", current.id());
-        }
+        saveVersioned(updated, current.version());
         audit.append(ENTITY_SUBSCRIPTION, current.id(), eventType, "status=" + nextStatus.name());
         return updated;
+    }
+
+    private void saveVersioned(Subscription updated, long expectedVersion) {
+        if (!subscriptions.update(updated, expectedVersion)) {
+            throw BillingException.conflict("CONCURRENT_MODIFICATION", updated.id());
+        }
     }
 }

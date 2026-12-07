@@ -76,6 +76,13 @@ class ValidatorTest {
 
         assertEquals(Instant.parse("2027-03-01T10:00:00Z"), ScalarValidator.requireInstant("2027-03-01T10:00:00Z", "recordedAt"));
         assertInvalid(() -> ScalarValidator.requireInstant("not-an-instant", "recordedAt"), "recordedAt");
+
+        assertEquals(null, ScalarValidator.optionalInstant(null, "effectiveAt"));
+        assertEquals(Instant.parse("2027-03-17T10:00:00Z"), ScalarValidator.optionalInstant(" 2027-03-17T10:00:00Z ", "effectiveAt"));
+        assertEquals(Instant.parse("2027-03-17T08:00:00Z"), ScalarValidator.optionalInstant("2027-03-17T10:00:00+02:00", "effectiveAt"));
+        assertInvalid(() -> ScalarValidator.optionalInstant("", "effectiveAt"), "effectiveAt");
+        assertInvalid(() -> ScalarValidator.optionalInstant("  ", "effectiveAt"), "effectiveAt");
+        assertInvalid(() -> ScalarValidator.optionalInstant("2027-03-17", "effectiveAt"), "effectiveAt");
     }
 
     @Test

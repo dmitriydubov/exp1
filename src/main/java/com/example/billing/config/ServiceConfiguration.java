@@ -4,9 +4,13 @@ import com.example.billing.application.AccountRepository;
 import com.example.billing.application.AccountService;
 import com.example.billing.application.AuditEventRepository;
 import com.example.billing.application.AuditService;
+import com.example.billing.application.CreditEntryRepository;
+import com.example.billing.application.CreditService;
 import com.example.billing.application.IdGenerator;
 import com.example.billing.application.InvoiceRepository;
 import com.example.billing.application.InvoiceService;
+import com.example.billing.application.PlanChangeRepository;
+import com.example.billing.application.PlanChangeService;
 import com.example.billing.application.PlanRepository;
 import com.example.billing.application.PlanService;
 import com.example.billing.application.SubscriptionRepository;
@@ -56,16 +60,27 @@ public class ServiceConfiguration {
     }
 
     @Bean
+    public CreditService creditService(
+            AccountRepository accounts,
+            AccountService accountService,
+            CreditEntryRepository creditEntries,
+            AuditService auditService
+    ) {
+        return new CreditService(accounts, accountService, creditEntries, invoices, auditService, ids, clock);
+    }
+
+    @Bean
     public SubscriptionService subscriptionService(
             AccountService accountService,
             PlanService planService,
+            CreditService creditService,
             AuditService auditService
     ) {
         return new SubscriptionService(
                 subscriptions,
                 accountService,
                 planService,
-                invoices,
+                creditService,
                 auditService,
                 ids,
                 clock
@@ -83,18 +98,43 @@ public class ServiceConfiguration {
 
     @Bean
     public InvoiceService invoiceService(
+            SubscriptionService subscriptionService,
             AccountService accountService,
             PlanService planService,
             UsageService usageService,
+            CreditService creditService,
             AuditService auditService
     ) {
         return new InvoiceService(
                 invoices,
-                subscriptions,
+                subscriptionService,
                 accountService,
                 planService,
                 usageService,
+                creditService,
                 auditService,
+                ids,
+                clock
+        );
+    }
+
+    @Bean
+    public PlanChangeService planChangeService(
+            PlanChangeRepository planChanges,
+            SubscriptionService subscriptionService,
+            AccountService accountService,
+            PlanService planService,
+            UsageService usageService,
+            CreditService creditService
+    ) {
+        return new PlanChangeService(
+                planChanges,
+                subscriptionService,
+                accountService,
+                planService,
+                usageService,
+                invoices,
+                creditService,
                 ids,
                 clock
         );

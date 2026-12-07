@@ -21,9 +21,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  */
 public class JdbcInvoiceRepository implements InvoiceRepository {
 
-    private static final String SELECT_COLS =
-            "SELECT id, subscription_id, account_id, kind, period_start, period_end, "
-            + "subtotal, total, status, issued_at, paid_at FROM invoices";
+    private static final String COLUMNS = "id, subscription_id, account_id, kind, period_start, period_end, "
+            + "subtotal, credit_applied, total, status, issued_at, paid_at";
+    private static final String SELECT_COLS = "SELECT " + COLUMNS + " FROM invoices";
+    private static final String ISSUE_ORDER = " ORDER BY issued_at ASC, seq ASC";
 
     private final JdbcClient jdbc;
 
@@ -38,24 +39,29 @@ public class JdbcInvoiceRepository implements InvoiceRepository {
 
     @Override
     public List<Invoice> findByAccount(String accountId) {
-        String sql = SELECT_COLS + " WHERE account_id = :accountId ORDER BY issued_at ASC, id ASC";
+        String sql = SELECT_COLS + " WHERE account_id = :accountId" + ISSUE_ORDER;
         return JdbcRepositorySupport.queryList(jdbc, sql, Map.of("accountId", accountId), this::mapInvoice);
     }
 
     @Override
     public List<Invoice> findBySubscription(String subscriptionId) {
-        String sql = SELECT_COLS + " WHERE subscription_id = :subId ORDER BY issued_at ASC, id ASC";
+        String sql = SELECT_COLS + " WHERE subscription_id = :subId" + ISSUE_ORDER;
         return JdbcRepositorySupport.queryList(jdbc, sql, Map.of("subId", subscriptionId), this::mapInvoice);
     }
 
     @Override
+    public Optional<Invoice> findFirstOpenBySubscription(String subscriptionId) {
+        String sql = SELECT_COLS + " WHERE subscription_id = :subId AND status = :status" + ISSUE_ORDER + " LIMIT 1";
+        return JdbcRepositorySupport.queryOptional(jdbc, sql,
+                JdbcRepositorySupport.params("subId", subscriptionId, "status", InvoiceStatus.OPEN.name()), this::mapInvoice);
+    }
+
+    @Override
     public void insert(Invoice invoice) {
-        String cols = "id, subscription_id, account_id, kind, period_start, period_end, "
-                + "subtotal, total, status, issued_at, paid_at";
         JdbcRepositorySupport.insertRow(
                 jdbc,
                 "invoices",
-                cols,
+                COLUMNS,
                 invoice.id(),
                 invoice.subscriptionId(),
                 invoice.accountId(),
@@ -63,6 +69,7 @@ public class JdbcInvoiceRepository implements InvoiceRepository {
                 invoice.periodStart(),
                 invoice.periodEnd(),
                 invoice.subtotal().asBigDecimal(),
+                invoice.creditApplied().asBigDecimal(),
                 invoice.total().asBigDecimal(),
                 invoice.status().name(),
                 JdbcRepositorySupport.toUtc(invoice.issuedAt()),
@@ -72,9 +79,13 @@ public class JdbcInvoiceRepository implements InvoiceRepository {
     }
 
     @Override
-    public void updateStatus(String id, InvoiceStatus status, Instant paidAt) {
-        JdbcRepositorySupport.execute(jdbc, "UPDATE invoices SET status = :status, paid_at = :paidAt WHERE id = :id",
-                JdbcRepositorySupport.params("status", status.name(), "paidAt", JdbcRepositorySupport.toUtc(paidAt), "id", id));
+    public boolean updateStatus(String id, InvoiceStatus expected, InvoiceStatus next, Instant paidAt) {
+        String sql = "UPDATE invoices SET status = :next, paid_at = :paidAt WHERE id = :id AND status = :expected";
+        return JdbcRepositorySupport.execute(jdbc, sql, JdbcRepositorySupport.params(
+                "next", next.name(),
+                "paidAt", JdbcRepositorySupport.toUtc(paidAt),
+                "id", id,
+                "expected", expected.name())) == 1;
     }
 
     private void insertLines(String invoiceId, List<InvoiceLine> lines) {
@@ -107,6 +118,7 @@ public class JdbcInvoiceRepository implements InvoiceRepository {
                 rs.getObject("period_end", LocalDate.class),
                 loadLines(id),
                 Money.ofDecimal(rs.getBigDecimal("subtotal")),
+                Money.ofDecimal(rs.getBigDecimal("credit_applied")),
                 Money.ofDecimal(rs.getBigDecimal("total")),
                 InvoiceStatus.valueOf(rs.getString("status")),
                 JdbcRepositorySupport.readInstant(rs, "issued_at"),
