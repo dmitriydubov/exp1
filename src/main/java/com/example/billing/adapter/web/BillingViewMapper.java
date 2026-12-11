@@ -1,19 +1,25 @@
 package com.example.billing.adapter.web;
 
 import com.example.billing.adapter.web.ApiViews.AuditEventView;
+import com.example.billing.adapter.web.ApiViews.CreditEntryView;
 import com.example.billing.adapter.web.ApiViews.InvoiceLineView;
 import com.example.billing.adapter.web.ApiViews.InvoiceView;
 import com.example.billing.adapter.web.ApiViews.PeriodCloseView;
+import com.example.billing.adapter.web.ApiViews.PlanChangeQuoteView;
+import com.example.billing.adapter.web.ApiViews.PlanChangeView;
 import com.example.billing.adapter.web.ApiViews.SubscriptionCreatedView;
 import com.example.billing.application.PeriodCloseResult;
 import com.example.billing.application.SubscriptionCreationResult;
 import com.example.billing.domain.AuditEvent;
+import com.example.billing.domain.CreditEntry;
 import com.example.billing.domain.Invoice;
 import com.example.billing.domain.InvoiceLine;
+import com.example.billing.domain.PlanChange;
+import com.example.billing.domain.Proration;
 import java.util.List;
 
 /**
- * Maps invoice, period-close, and audit domain objects to HTTP views.
+ * Maps invoice, period-close, credit, plan-change, and audit domain objects to HTTP views.
  */
 public final class BillingViewMapper {
 
@@ -40,6 +46,7 @@ public final class BillingViewMapper {
                 invoice.periodEnd().toString(),
                 lines,
                 invoice.subtotal().toString(),
+                invoice.creditApplied().toString(),
                 invoice.total().toString(),
                 invoice.status().name(),
                 invoice.issuedAt().toString(),
@@ -53,6 +60,66 @@ public final class BillingViewMapper {
                 ViewMapper.toSubscriptionView(res.subscription()),
                 toInvoiceView(res.renewalInvoice()),
                 overage
+        );
+    }
+
+    public static CreditEntryView toCreditEntryView(CreditEntry entry, boolean replayed) {
+        return new CreditEntryView(
+                entry.id(),
+                entry.accountId(),
+                entry.type().name(),
+                entry.amount().toString(),
+                entry.balanceAfter().toString(),
+                entry.referenceId(),
+                entry.reason(),
+                entry.createdAt().toString(),
+                replayed
+        );
+    }
+
+    public static PlanChangeQuoteView toQuoteView(Proration p) {
+        return new PlanChangeQuoteView(
+                p.subscriptionId(),
+                p.fromPlanCode(),
+                p.toPlanCode(),
+                p.fromSeats(),
+                p.toSeats(),
+                p.effectiveDate().toString(),
+                p.periodEnd().toString(),
+                p.totalDays(),
+                p.remainingDays(),
+                p.unusedCredit().toString(),
+                p.proratedCharge().toString(),
+                p.netAmount().toString(),
+                p.creditApplied().toString(),
+                p.creditAdded().toString(),
+                p.amountDue().toString()
+        );
+    }
+
+    public static PlanChangeView toPlanChangeView(PlanChange change, boolean replayed) {
+        Proration p = change.proration();
+        return new PlanChangeView(
+                change.id(),
+                p.subscriptionId(),
+                change.idempotencyKey(),
+                p.fromPlanCode(),
+                p.toPlanCode(),
+                p.fromSeats(),
+                p.toSeats(),
+                p.effectiveDate().toString(),
+                p.periodEnd().toString(),
+                p.totalDays(),
+                p.remainingDays(),
+                p.unusedCredit().toString(),
+                p.proratedCharge().toString(),
+                p.netAmount().toString(),
+                p.creditApplied().toString(),
+                p.creditAdded().toString(),
+                p.amountDue().toString(),
+                change.prorationInvoiceId(),
+                change.appliedAt().toString(),
+                replayed
         );
     }
 

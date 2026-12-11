@@ -2,7 +2,9 @@ package com.example.billing.application;
 
 import com.example.billing.domain.Account;
 import com.example.billing.domain.AccountStatus;
+import com.example.billing.domain.Money;
 import java.time.Clock;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -28,7 +30,8 @@ public class AccountService {
     public Account create(CreateAccountCommand cmd) {
         String externalRef = InputValidator.requireExternalRef(cmd.externalRef(), "externalRef");
         String name = InputValidator.requireText(cmd.name(), "name");
-        Account account = new Account(ids.nextId(), externalRef, name, AccountStatus.ACTIVE, clock.instant());
+        Account account = new Account(
+                ids.nextId(), externalRef, name, AccountStatus.ACTIVE, Money.ZERO, clock.instant());
         if (!accounts.insertIfAbsent(account)) {
             throw BillingException.conflict("DUPLICATE_EXTERNAL_REF", externalRef);
         }
@@ -39,6 +42,17 @@ public class AccountService {
     public Account getById(String rawId) {
         String id = InputValidator.requireKey(rawId, "accountId");
         return accounts.findById(id).orElseThrow(() -> BillingException.notFound(id));
+    }
+
+    /**
+     * Reads the account under its row lock, held until the caller's transaction ends. Every operation that
+     * changes an organization's credit balance, invoices or subscription plan takes this lock before touching
+     * any other row, which serializes them per organization with a single lock order.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account lockById(String rawId) {
+        String id = InputValidator.requireKey(rawId, "accountId");
+        return accounts.lockById(id).orElseThrow(() -> BillingException.notFound(id));
     }
 
     @Transactional
@@ -52,12 +66,13 @@ public class AccountService {
     }
 
     private Account transitionStatus(String rawId, AccountStatus target, String eventType) {
-        Account current = getById(rawId);
+        Account current = lockById(rawId);
         if (current.status() == target) {
             return current;
         }
         accounts.updateStatus(current.id(), target);
         audit.append(ENTITY_ACCOUNT, current.id(), eventType, "status=" + target.name());
-        return new Account(current.id(), current.externalRef(), current.name(), target, current.createdAt());
+        return new Account(
+                current.id(), current.externalRef(), current.name(), target, current.creditBalance(), current.createdAt());
     }
 }

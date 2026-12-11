@@ -11,6 +11,10 @@ public final class Money implements Comparable<Money> {
 
     private static final int SCALE = 2;
     public static final Money ZERO = new Money(BigDecimal.ZERO.setScale(SCALE, RoundingMode.HALF_EVEN));
+    /**
+     * Largest amount the {@code NUMERIC(14, 2)} storage columns can hold.
+     */
+    public static final Money MAX_STORABLE = new Money(new BigDecimal("999999999999.99"));
 
     private final BigDecimal amount;
 
@@ -53,6 +57,25 @@ public final class Money implements Comparable<Money> {
     public Money multiply(long factor) {
         BigDecimal product = amount.multiply(BigDecimal.valueOf(factor));
         return new Money(product.setScale(SCALE, RoundingMode.HALF_EVEN));
+    }
+
+    /**
+     * Returns {@code this * numerator / denominator}, rounded once to two decimals with {@code HALF_EVEN}.
+     */
+    public Money prorate(long numerator, long denominator) {
+        if (denominator <= 0L) {
+            throw new IllegalArgumentException("denominator must be positive");
+        }
+        BigDecimal scaled = amount.multiply(BigDecimal.valueOf(numerator));
+        return new Money(scaled.divide(BigDecimal.valueOf(denominator), SCALE, RoundingMode.HALF_EVEN));
+    }
+
+    public Money negate() {
+        return new Money(amount.negate());
+    }
+
+    public Money min(Money other) {
+        return compareTo(other) <= 0 ? this : other;
     }
 
     public boolean isNegative() {

@@ -14,7 +14,15 @@ public interface InvoiceRepository {
 
     List<Invoice> findBySubscription(String subscriptionId);
 
+    /**
+     * Returns the earliest issued {@code OPEN} invoice of the subscription, if any.
+     */
+    Optional<Invoice> findFirstOpenBySubscription(String subscriptionId);
+
     void insert(Invoice invoice);
 
-    void updateStatus(String id, InvoiceStatus status, Instant paidAt);
+    /**
+     * Moves the invoice from {@code expected} to {@code next}; returns {@code false} when it is no longer {@code expected}.
+     */
+    boolean updateStatus(String id, InvoiceStatus expected, InvoiceStatus next, Instant paidAt);
 }

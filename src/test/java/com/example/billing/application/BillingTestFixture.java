@@ -3,9 +3,12 @@ package com.example.billing.application;
 import com.example.billing.domain.Account;
 import com.example.billing.domain.AccountStatus;
 import com.example.billing.domain.AuditEvent;
+import com.example.billing.domain.CreditEntry;
 import com.example.billing.domain.Invoice;
 import com.example.billing.domain.InvoiceStatus;
+import com.example.billing.domain.Money;
 import com.example.billing.domain.Plan;
+import com.example.billing.domain.PlanChange;
 import com.example.billing.domain.Subscription;
 import com.example.billing.domain.SubscriptionStatus;
 import com.example.billing.domain.UsageRecord;
@@ -30,12 +33,16 @@ public final class BillingTestFixture {
     private boolean forceSubscriptionUpdateConflict;
     private boolean forceUsageRaceOnInsert;
     private UsageRecord racedUsageToReturn;
+    private boolean forceCreditBalanceConflict;
+    private boolean forceInvoiceStatusConflict;
 
     private final Map<String, Plan> planMap = new LinkedHashMap<>();
     private final Map<String, Account> accountMap = new LinkedHashMap<>();
     private final Map<String, Subscription> subMap = new LinkedHashMap<>();
     private final Map<String, UsageRecord> usageMap = new LinkedHashMap<>();
     private final Map<String, Invoice> invoiceMap = new LinkedHashMap<>();
+    private final List<CreditEntry> creditEntryList = new ArrayList<>();
+    private final List<PlanChange> planChangeList = new ArrayList<>();
     private final List<AuditEvent> eventList = new ArrayList<>();
 
     public final Clock clock = new Clock() {
@@ -93,6 +100,11 @@ public final class BillingTestFixture {
         }
 
         @Override
+        public Optional<Account> lockById(String id) {
+            return findById(id);
+        }
+
+        @Override
         public boolean insertIfAbsent(Account account) {
             boolean refTaken = accountMap.values().stream()
                     .anyMatch(a -> a.externalRef().equals(account.externalRef()));
@@ -107,8 +119,20 @@ public final class BillingTestFixture {
         public void updateStatus(String id, AccountStatus status) {
             Account cur = accountMap.get(id);
             if (cur != null) {
-                accountMap.put(id, new Account(cur.id(), cur.externalRef(), cur.name(), status, cur.createdAt()));
+                accountMap.put(id, new Account(
+                        cur.id(), cur.externalRef(), cur.name(), status, cur.creditBalance(), cur.createdAt()));
             }
+        }
+
+        @Override
+        public boolean updateCreditBalance(String id, Money expected, Money next) {
+            Account cur = accountMap.get(id);
+            if (forceCreditBalanceConflict || cur == null || !cur.creditBalance().equals(expected)) {
+                return false;
+            }
+            accountMap.put(id, new Account(
+                    cur.id(), cur.externalRef(), cur.name(), cur.status(), next, cur.createdAt()));
+            return true;
         }
     };
 
@@ -200,18 +224,65 @@ public final class BillingTestFixture {
         }
 
         @Override
+        public Optional<Invoice> findFirstOpenBySubscription(String subscriptionId) {
+            return findBySubscription(subscriptionId).stream()
+                    .filter(i -> i.status() == InvoiceStatus.OPEN)
+                    .findFirst();
+        }
+
+        @Override
         public void insert(Invoice invoice) {
             invoiceMap.put(invoice.id(), invoice);
         }
 
         @Override
-        public void updateStatus(String id, InvoiceStatus status, Instant paidAt) {
+        public boolean updateStatus(String id, InvoiceStatus expected, InvoiceStatus next, Instant paidAt) {
             Invoice cur = invoiceMap.get(id);
-            if (cur != null) {
-                invoiceMap.put(id, new Invoice(cur.id(), cur.subscriptionId(), cur.accountId(), cur.kind(),
-                        cur.periodStart(), cur.periodEnd(), cur.lines(), cur.subtotal(), cur.total(),
-                        status, cur.issuedAt(), paidAt));
+            if (forceInvoiceStatusConflict || cur == null || cur.status() != expected) {
+                return false;
             }
+            invoiceMap.put(id, new Invoice(cur.id(), cur.subscriptionId(), cur.accountId(), cur.kind(),
+                    cur.periodStart(), cur.periodEnd(), cur.lines(), cur.subtotal(), cur.creditApplied(),
+                    cur.total(), next, cur.issuedAt(), paidAt));
+            return true;
+        }
+    };
+
+    public final CreditEntryRepository creditEntries = new CreditEntryRepository() {
+        @Override
+        public Optional<CreditEntry> findByIdempotencyKey(String accountId, String idempotencyKey) {
+            return creditEntryList.stream()
+                    .filter(e -> e.accountId().equals(accountId) && idempotencyKey.equals(e.idempotencyKey()))
+                    .findFirst();
+        }
+
+        @Override
+        public void insert(CreditEntry entry) {
+            creditEntryList.add(entry);
+        }
+
+        @Override
+        public List<CreditEntry> findByAccount(String accountId) {
+            return creditEntryList.stream().filter(e -> e.accountId().equals(accountId)).toList();
+        }
+    };
+
+    public final PlanChangeRepository planChanges = new PlanChangeRepository() {
+        @Override
+        public Optional<PlanChange> findByIdempotencyKey(String subscriptionId, String idempotencyKey) {
+            return planChangeList.stream()
+                    .filter(c -> c.subscriptionId().equals(subscriptionId) && c.idempotencyKey().equals(idempotencyKey))
+                    .findFirst();
+        }
+
+        @Override
+        public void insert(PlanChange change) {
+            planChangeList.add(change);
+        }
+
+        @Override
+        public List<PlanChange> findBySubscription(String subscriptionId) {
+            return planChangeList.stream().filter(c -> c.subscriptionId().equals(subscriptionId)).toList();
         }
     };
 
@@ -232,11 +303,15 @@ public final class BillingTestFixture {
     public final AuditService auditService = new AuditService(auditEvents, ids, clock);
     public final PlanService planService = new PlanService(plans);
     public final AccountService accountService = new AccountService(accounts, auditService, ids, clock);
+    public final CreditService creditService = new CreditService(
+            accounts, accountService, creditEntries, invoices, auditService, ids, clock);
     public final SubscriptionService subscriptionService = new SubscriptionService(
-            subscriptions, accountService, planService, invoices, auditService, ids, clock);
+            subscriptions, accountService, planService, creditService, auditService, ids, clock);
     public final UsageService usageService = new UsageService(usage, subscriptionService, planService, ids, clock);
     public final InvoiceService invoiceService = new InvoiceService(
-            invoices, subscriptions, accountService, planService, usageService, auditService, ids, clock);
+            invoices, subscriptionService, accountService, planService, usageService, creditService, auditService, ids, clock);
+    public final PlanChangeService planChangeService = new PlanChangeService(
+            planChanges, subscriptionService, accountService, planService, usageService, invoices, creditService, ids, clock);
 
     public void setNow(Instant nextNow) {
         this.now = nextNow;
@@ -249,5 +324,28 @@ public final class BillingTestFixture {
     public void simulateUsageInsertRace(UsageRecord winner) {
         this.forceUsageRaceOnInsert = true;
         this.racedUsageToReturn = winner;
+    }
+
+    public void setForceCreditBalanceConflict(boolean value) {
+        this.forceCreditBalanceConflict = value;
+    }
+
+    public void setForceInvoiceStatusConflict(boolean value) {
+        this.forceInvoiceStatusConflict = value;
+    }
+
+    /**
+     * Grants credit to the account through the public service API and returns the resulting balance.
+     */
+    public Money grant(String accountId, String key, String amount) {
+        return creditService.grant(new GrantCreditCommand(accountId, key, amount, "test grant")).entry().balanceAfter();
+    }
+
+    public Money balanceOf(String accountId) {
+        return accountService.getById(accountId).creditBalance();
+    }
+
+    public List<AuditEvent> allAuditEvents() {
+        return List.copyOf(eventList);
     }
 }

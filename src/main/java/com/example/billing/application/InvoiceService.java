@@ -6,7 +6,6 @@ import com.example.billing.domain.InvoiceDraft;
 import com.example.billing.domain.InvoiceStatus;
 import com.example.billing.domain.Plan;
 import com.example.billing.domain.Subscription;
-import com.example.billing.domain.SubscriptionPolicy;
 import com.example.billing.domain.SubscriptionStatus;
 import java.time.Clock;
 import java.time.Instant;
@@ -22,23 +21,24 @@ import org.springframework.transaction.annotation.Transactional;
 public class InvoiceService {
 
     private static final String ENTITY_INVOICE = "INVOICE";
-    private static final String ENTITY_SUBSCRIPTION = "SUBSCRIPTION";
 
     private final InvoiceRepository invoices;
-    private final SubscriptionRepository subscriptions;
+    private final SubscriptionService subscriptions;
     private final AccountService accounts;
     private final PlanService plans;
     private final UsageService usage;
+    private final CreditService credits;
     private final AuditService audit;
     private final IdGenerator ids;
     private final Clock clock;
 
     public InvoiceService(
             InvoiceRepository invoices,
-            SubscriptionRepository subscriptions,
+            SubscriptionService subscriptions,
             AccountService accounts,
             PlanService plans,
             UsageService usage,
+            CreditService credits,
             AuditService audit,
             IdGenerator ids,
             Clock clock
@@ -48,26 +48,30 @@ public class InvoiceService {
         this.accounts = accounts;
         this.plans = plans;
         this.usage = usage;
+        this.credits = credits;
         this.audit = audit;
         this.ids = ids;
         this.clock = clock;
     }
 
+    /**
+     * Advances the period, then issues the closed period's overage invoice (if any) and the next period's
+     * recurring invoice, applying available credit in that order.
+     */
     @Transactional
     public PeriodCloseResult closePeriod(String rawSubscriptionId) {
         Subscription current = loadActiveForClose(rawSubscriptionId);
         Plan plan = plans.getByCode(current.planCode());
         Instant now = clock.instant();
         long used = usage.sumUsedUnits(current.id(), current.periodStart(), current.periodEnd());
-        Optional<Invoice> overage = issueOverageIfAny(current, plan, used, now);
-        Subscription advanced = SubscriptionPolicy.advancePeriod(current, plan.cycle());
-        if (!subscriptions.update(advanced, current.version())) {
-            throw BillingException.conflict("CONCURRENT_MODIFICATION", current.id());
+        Optional<Invoice> overageDraft = InvoiceCalculator.overageInvoice(new InvoiceDraft(ids.nextId(), current, now), plan, used);
+        Subscription advanced = subscriptions.advancePeriod(current, plan.cycle());
+        Optional<Invoice> overage = Optional.empty();
+        if (overageDraft.isPresent()) {
+            overage = Optional.of(credits.issueInvoice(overageDraft.get()));
         }
-        Invoice renewal = InvoiceCalculator.recurringInvoice(new InvoiceDraft(ids.nextId(), advanced, now), plan);
-        invoices.insert(renewal);
-        audit.append(ENTITY_SUBSCRIPTION, advanced.id(), "PERIOD_CLOSED", "nextPeriodStart=" + advanced.periodStart());
-        audit.append(ENTITY_INVOICE, renewal.id(), "INVOICE_ISSUED", "kind=RECURRING,total=" + renewal.total());
+        Invoice renewal = credits.issueInvoice(
+                InvoiceCalculator.recurringInvoice(new InvoiceDraft(ids.nextId(), advanced, now), plan));
         return new PeriodCloseResult(advanced, renewal, overage);
     }
 
@@ -83,26 +87,29 @@ public class InvoiceService {
 
     @Transactional
     public Invoice pay(String rawInvoiceId) {
-        Invoice current = requireOpenInvoice(rawInvoiceId);
+        Invoice current = lockOpenInvoice(rawInvoiceId);
         Instant now = clock.instant();
         Invoice paid = InvoiceCalculator.markPaid(current, now);
-        invoices.updateStatus(paid.id(), InvoiceStatus.PAID, now);
+        saveStatus(paid);
         audit.append(ENTITY_INVOICE, paid.id(), "INVOICE_PAID", "total=" + paid.total());
         return paid;
     }
 
+    /**
+     * Voids an open invoice and returns any credit applied to it to the organization's balance.
+     */
     @Transactional
     public Invoice voidInvoice(String rawInvoiceId) {
-        Invoice current = requireOpenInvoice(rawInvoiceId);
+        Invoice current = lockOpenInvoice(rawInvoiceId);
         Invoice voided = InvoiceCalculator.markVoid(current);
-        invoices.updateStatus(voided.id(), InvoiceStatus.VOID, null);
+        saveStatus(voided);
         audit.append(ENTITY_INVOICE, voided.id(), "INVOICE_VOIDED", "total=" + voided.total());
+        credits.restoreFromVoidedInvoice(voided);
         return voided;
     }
 
     private Subscription loadActiveForClose(String rawSubscriptionId) {
-        String id = InputValidator.requireKey(rawSubscriptionId, "subscriptionId");
-        Subscription current = subscriptions.findById(id).orElseThrow(() -> BillingException.notFound(id));
+        Subscription current = subscriptions.lockForUpdate(rawSubscriptionId);
         if (current.status() != SubscriptionStatus.ACTIVE) {
             throw BillingException.unprocessable("SUBSCRIPTION_NOT_ACTIVE", current.status().name());
         }
@@ -113,22 +120,19 @@ public class InvoiceService {
         return current;
     }
 
-    private Optional<Invoice> issueOverageIfAny(Subscription current, Plan plan, long used, Instant now) {
-        InvoiceDraft draft = new InvoiceDraft(ids.nextId(), current, now);
-        Optional<Invoice> overage = InvoiceCalculator.overageInvoice(draft, plan, used);
-        if (overage.isPresent()) {
-            Invoice issued = overage.get();
-            invoices.insert(issued);
-            audit.append(ENTITY_INVOICE, issued.id(), "INVOICE_ISSUED", "kind=OVERAGE,total=" + issued.total());
-        }
-        return overage;
-    }
-
-    private Invoice requireOpenInvoice(String rawInvoiceId) {
-        Invoice current = getById(rawInvoiceId);
+    private Invoice lockOpenInvoice(String rawInvoiceId) {
+        Invoice found = getById(rawInvoiceId);
+        accounts.lockById(found.accountId());
+        Invoice current = invoices.findById(found.id()).orElseThrow();
         if (current.status() != InvoiceStatus.OPEN) {
             throw BillingException.unprocessable("INVOICE_NOT_OPEN", current.status().name());
         }
         return current;
+    }
+
+    private void saveStatus(Invoice next) {
+        if (!invoices.updateStatus(next.id(), InvoiceStatus.OPEN, next.status(), next.paidAt())) {
+            throw BillingException.conflict("CONCURRENT_MODIFICATION", next.id());
+        }
     }
 }

@@ -101,4 +101,45 @@ class SubscriptionPolicyTest {
         assertEquals(5L, advanced.version());
         assertEquals(sub.status(), advanced.status());
     }
+
+    @Test
+    void checksDateMembershipAndUtcDates() {
+        LocalDate start = LocalDate.of(2027, 3, 1);
+        LocalDate end = LocalDate.of(2027, 4, 1);
+
+        assertFalse(SubscriptionPolicy.isWithinPeriod(LocalDate.of(2027, 2, 28), start, end));
+        assertTrue(SubscriptionPolicy.isWithinPeriod(start, start, end));
+        assertTrue(SubscriptionPolicy.isWithinPeriod(LocalDate.of(2027, 3, 31), start, end));
+        assertFalse(SubscriptionPolicy.isWithinPeriod(end, start, end));
+
+        assertEquals(LocalDate.of(2027, 3, 31), SubscriptionPolicy.utcDate(Instant.parse("2027-03-31T23:59:59Z")));
+        assertEquals(LocalDate.of(2027, 4, 1), SubscriptionPolicy.utcDate(Instant.parse("2027-03-31T22:30:00-02:00")));
+    }
+
+    @Test
+    void changesPlanAndSeatsKeepingPeriodAndIncrementingVersion() {
+        Subscription sub = new Subscription(
+                "sub-1",
+                "acc-1",
+                "GROWTH",
+                2,
+                SubscriptionStatus.ACTIVE,
+                LocalDate.of(2027, 3, 1),
+                LocalDate.of(2027, 4, 1),
+                Instant.parse("2027-03-01T09:00:00Z"),
+                7L
+        );
+
+        Subscription changed = SubscriptionPolicy.changePlan(sub, "ENTERPRISE", 5);
+
+        assertEquals("ENTERPRISE", changed.planCode());
+        assertEquals(5, changed.seats());
+        assertEquals(8L, changed.version());
+        assertEquals(sub.id(), changed.id());
+        assertEquals(sub.accountId(), changed.accountId());
+        assertEquals(sub.status(), changed.status());
+        assertEquals(sub.periodStart(), changed.periodStart());
+        assertEquals(sub.periodEnd(), changed.periodEnd());
+        assertEquals(sub.createdAt(), changed.createdAt());
+    }
 }
